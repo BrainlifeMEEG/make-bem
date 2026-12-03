@@ -111,9 +111,9 @@ python3 main.py
 ## Technical Details
 
 - Requires a FreeSurfer license: the `main` script copies the file named by `FS_LICENSE` (or writes
-  the text of `FREESURFER_LICENSE`) to `license.txt` in the working directory and binds it into the
-  container as `/opt/freesurfer/license.txt`. In a clone of this repository that overwrites the
-  repository's own `license.txt`; do not commit the result.
+  the text of `FREESURFER_LICENSE`) to `freesurfer_license.txt` in the working directory (private, git-ignored, removed when the job ends) and
+  binds it into the container as `/opt/freesurfer/license.txt`. The repository's own `license.txt` is
+  not touched.
 - Container image: `docker://brainlifemeeg/mne-freesurfer:1.12.1-7.4.1`.
 - The watershed BEM step is skipped automatically when the required surfaces already exist in
   the subject's FreeSurfer directory; otherwise `mne watershed_bem` writes them into

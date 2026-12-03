@@ -6,3 +6,4 @@ __pycache__/
 *.pyc
 *.sif
 mne_1.0.2_env/
+/freesurfer_license.txt
