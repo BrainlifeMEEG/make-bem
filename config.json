@@ -4,5 +4,7 @@
     "subjects_dir": null,
     "subject": null,
     "n_layers": 3,
-    "ico": 4
+    "ico": 4,
+    "fix_intersections": false,
+    "fix_max_shift_mm": 3
 }

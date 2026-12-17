@@ -43,12 +43,14 @@ If the BEM surfaces needed for the chosen number of layers are not in the subjec
 | `out_report` | `report/html` | Interactive HTML report with BEM contours over MRI slices (`report.html`). |
 
 <details>
-<summary><b>Parameters</b> (4)</summary>
+<summary><b>Parameters</b> (6)</summary>
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `n_layers` | number (`1` or `3`) | `3` | `3` → conductivities (0.3, 0.006, 0.3) S/m, brain/skull/skin (for EEG or MEG+EEG); `1` → (0.3,) S/m, inner skull only (for MEG only). Blank → `3`. |
 | `ico` | number | `None` | Icosahedron subdivision of the BEM surfaces (integer, e.g. `4` or `5`). Blank or absent → `None`: no subsampling is applied. |
+| `fix_intersections` | boolean | `false` | 3 layers only. If true, vertices of the outer skull that lie outside the skin, or of the inner skull outside the outer skull (or less than 1 mm inside it), are pulled toward their surface's centre until the surfaces are nested; each change is reported as a warning. If false, crossing surfaces stop the App. |
+| `fix_max_shift_mm` | number | `3` | With `fix_intersections`: the largest distance (mm, in (0, 10]) any vertex may be moved; surfaces that need more stop the App with an error. |
 | `subjects_dir` | string | `None` | FreeSurfer `SUBJECTS_DIR`. Blank or absent → the parent directory of the `freesurfer` path. |
 | `subject` | string | `None` | FreeSurfer subject name. Blank or absent → the basename of the `freesurfer` path. |
 
@@ -96,6 +98,8 @@ You need [Singularity/Apptainer](https://apptainer.org/) (the App runs in `brain
 |---|---|---|---|
 | `n_layers` | number (`1` or `3`) | `3` | Number of BEM layers passed to `mne.make_bem_model()`: `3` uses conductivities `(0.3, 0.006, 0.3)` S/m (brain/skull/skin; EEG or combined MEG+EEG), `1` uses `(0.3,)` S/m (inner skull only; MEG only). Any other value stops the App with an error in `product.json`. Blank → `3`. |
 | `ico` | number | `None` | Icosahedron subdivision order of the BEM surfaces (integer, e.g. `4` or `5`). Blank, absent, `"None"` or `"none"` → `None`: no subsampling is applied. A non-integer value stops the App with an error in `product.json`. |
+| `fix_intersections` | boolean | `false` | 3 layers only. Watershed surfaces often cross where the skull is thin (or near a face removed by defacing), which `mne.make_bem_model` refuses. If true, before the model is built, outer-skull vertices outside the outer skin, then inner-skull vertices outside the outer skull, or within 1 mm of it, are moved toward their own surface's centroid in 0.25 mm steps, using the same interior test as `make_bem_model`, until the surfaces are nested. Moved surfaces are written to `bem/<name>.surf` (the watershed output in `bem/watershed/` is kept); the number of moved vertices and the largest shift are reported as warnings. If false (or blank), crossing surfaces stop the App with an error. A value other than true/false stops the App. |
+| `fix_max_shift_mm` | number | `3` | Largest distance (mm) any vertex may be moved by `fix_intersections`; must be in (0, 10]. If the surfaces cannot be nested within it, the App stops with an error (they are too far off to patch). Blank → `3`. |
 | `subjects_dir` | string | `None` | Optional override for the FreeSurfer `SUBJECTS_DIR`. Blank or absent → the parent directory of the `freesurfer` path. |
 | `subject` | string | `None` | Optional override for the FreeSurfer subject name. Blank or absent → the basename of the `freesurfer` path. |
 
@@ -123,6 +127,7 @@ python3 main.py
 ## Troubleshooting
 
 - **Please set FREESURFER_LICENSE or FS_LICENSE in resource environment**: Configure a FreeSurfer license on the compute resource.
+- **make_bem_model failed: Surface inner skull is not completely inside surface outer skull**: the watershed surfaces cross. Set `fix_intersections` to true to nest them by small vertex moves, or inspect and fix the surfaces by hand.
 - **FATAL: No FreeSurfer directory found**: set `freesurfer` to the subject's FreeSurfer directory (or set both `subjects_dir` and `subject`).
 
 ## Citing

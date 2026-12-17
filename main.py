@@ -30,6 +30,7 @@ from brainlife_utils import (
     add_info_to_product,
     add_image_to_product,
     create_product_json,
+    exit_with_error,
 )
 
 setup_matplotlib_backend()
@@ -109,6 +110,26 @@ else:
         create_product_json(product_items)
         sys.exit(1)
 
+_fix_raw = config.get('fix_intersections')
+if _fix_raw in (None, ''):
+    fix_intersections = False
+elif str(_fix_raw).strip().lower() in ('true', '1', 'yes'):
+    fix_intersections = True
+elif str(_fix_raw).strip().lower() in ('false', '0', 'no'):
+    fix_intersections = False
+else:
+    exit_with_error(product_items,
+                    f"FATAL: fix_intersections must be true or false (got {_fix_raw!r}).")
+
+_shift_raw = config.get('fix_max_shift_mm')
+try:
+    fix_max_shift_mm = 3.0 if _shift_raw in (None, '') else float(_shift_raw)
+    if not 0 < fix_max_shift_mm <= 10:
+        raise ValueError
+except (TypeError, ValueError):
+    exit_with_error(product_items,
+                    f"FATAL: fix_max_shift_mm must be a number in (0, 10] mm (got {_shift_raw!r}).")
+
 if n_layers == 3:
     conductivity = (0.3, 0.006, 0.3)
 elif n_layers == 1:
@@ -168,6 +189,88 @@ else:
         create_product_json(product_items)
         sys.exit(1)
 
+# == NESTING FIX (optional) ==
+# make_bem_model requires inner skull inside outer skull inside outer skin. The
+# watershed surfaces often break this where the skull is thin (and near a face
+# removed by defacing). With fix_intersections, vertices that lie outside the
+# enclosing surface, or within NEST_MARGIN_MM of it, are pulled toward the
+# centroid of their own surface in small steps until the surfaces are nested
+# (tested against the enclosing surface downsampled to `ico`, as make_bem_model does).
+# No vertex may move more than fix_max_shift_mm: beyond that the surfaces are too
+# wrong to patch and the App stops with an error.
+NEST_MARGIN_MM = 1.0
+NEST_STEP_MM = 0.25
+
+
+def _as_seen_by_bem(rr, tris):
+    """The surface as make_bem_model uses it: downsampled to `ico` when ico is set."""
+    if ico is None:
+        return rr, tris
+    from mne.bem import _ico_downsample  # the downsampling make_bem_model applies
+    surf = _ico_downsample(dict(rr=rr.copy(), tris=tris.copy()), ico)
+    return surf['rr'], surf['tris']
+
+
+def _nest(rr, outer_rr, outer_tris, max_shift):
+    """Return (moved rr, per-vertex shift in mm), or (None, shift) past max_shift."""
+    from scipy.spatial import cKDTree
+    from mne.surface import _get_solids  # the interior test make_bem_model applies
+    # Test against the enclosing surface as make_bem_model will see it: a coarser
+    # ico mesh cuts corners, so nesting in the full mesh is not enough.
+    outer_rr, outer_tris = _as_seen_by_bem(outer_rr, outer_tris)
+    tri_rr = outer_rr[outer_tris]
+    tree = cKDTree(outer_rr)
+    centre = rr.mean(0)
+    rr = rr.copy()
+    shift = np.zeros(len(rr))
+    while True:
+        inside = np.abs(_get_solids(tri_rr, rr) / (2 * np.pi) - 1.0) <= 1e-5
+        bad = ~inside | (tree.query(rr)[0] < NEST_MARGIN_MM)
+        if not bad.any():
+            return rr, shift
+        if (shift[bad] + NEST_STEP_MM > max_shift + 1e-9).any():
+            return None, shift
+        d = rr[bad] - centre
+        rr[bad] -= NEST_STEP_MM * d / np.linalg.norm(d, axis=1, keepdims=True)
+        shift[bad] += NEST_STEP_MM
+
+
+if fix_intersections and n_layers == 3:
+    surf_files = {n: os.path.join(bem_dir, f'{n}.surf')
+                  for n in ('inner_skull', 'outer_skull', 'outer_skin')}
+    surfs = {}
+    for n, f in surf_files.items():
+        rr, tris, vol_info = mne.read_surface(f, read_metadata=True)
+        surfs[n] = [rr.astype(float), tris, vol_info]
+    moved = {}
+    # outer skull inside the skin first, then inner skull inside the (moved) outer skull
+    for inner, outer in (('outer_skull', 'outer_skin'), ('inner_skull', 'outer_skull')):
+        new_rr, shift = _nest(surfs[inner][0], surfs[outer][0], surfs[outer][1], fix_max_shift_mm)
+        if new_rr is None:
+            exit_with_error(
+                product_items,
+                f"FATAL: the {inner.replace('_', ' ')} surface crosses the "
+                f"{outer.replace('_', ' ')} by more than fix_max_shift_mm = {fix_max_shift_mm:g} mm "
+                f"({int((shift > 0).sum())} vertices would have to move further). The watershed "
+                "surfaces are too far off to patch; inspect them, or use a template head model.")
+        surfs[inner][0] = new_rr
+        moved[inner] = shift
+    for n, shift in moved.items():
+        if (shift > 0).any():
+            f = surf_files[n]
+            if os.path.islink(f):  # keep the watershed output itself untouched
+                os.remove(f)
+            mne.write_surface(f, surfs[n][0], surfs[n][1], volume_info=surfs[n][2], overwrite=True)
+            add_info_to_product(
+                product_items,
+                f"fix_intersections: moved {int((shift > 0).sum())} of {len(shift)} "
+                f"{n.replace('_', ' ')} vertices inward (max {shift.max():.2f} mm) to nest it "
+                f"at least {NEST_MARGIN_MM:g} mm inside the next surface.",
+                "warning")
+        else:
+            add_info_to_product(product_items, f"fix_intersections: {n.replace('_', ' ')} "
+                                "already nested, unchanged.", "info")
+
 # == MAKE BEM MODEL ==
 try:
     model = mne.make_bem_model(
@@ -181,7 +284,10 @@ try:
         "info"
     )
 except Exception as e:
-    add_info_to_product(product_items, f"FATAL: make_bem_model failed: {e}", "error")
+    _hint = ("" if fix_intersections or 'inside surface' not in str(e) else
+             " Setting fix_intersections to true nests the surfaces by moving the offending "
+             "vertices inward (by at most fix_max_shift_mm).")
+    add_info_to_product(product_items, f"FATAL: make_bem_model failed: {e}.{_hint}", "error")
     create_product_json(product_items)
     sys.exit(1)
 
