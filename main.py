@@ -370,6 +370,18 @@ except Exception as e:
     add_info_to_product(product_items, f"Could not add interactive BEM to report: {e}", "warning")
     if os.path.isfile(os.path.join('out_figs', 'bem_thumb.png')):
         report.add_image(os.path.join('out_figs', 'bem_thumb.png'), title='BEM surfaces')
+# Static slice series per orientation (BEM contours + white surface), as in the
+# MNE forward-modelling tutorial, so every slice can be checked without the slider.
+for orientation in ('coronal', 'axial', 'sagittal'):
+    try:
+        fig = mne.viz.plot_bem(subject=subject, subjects_dir=subjects_dir,
+                               brain_surfaces=_brain_surfaces,
+                               orientation=orientation, show=False)
+        report.add_figure(fig, title=f'BEM surfaces on MRI ({orientation})', image_format='png')
+        plt.close(fig)
+    except Exception as e:
+        add_info_to_product(product_items,
+                            f"Could not add BEM figure ({orientation}) to report: {e}", "warning")
 # A failed report must not cost us product.json: the real output is
 # already on disk by this point, and an unguarded failure here would
 # exit with a bare traceback and no diagnostics at all.
