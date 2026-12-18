@@ -1,7 +1,7 @@
 <h1 align="center">Compute BEM Conductor Model from FreeSurfer</h1>
 
 <p align="center">
-  Builds a BEM conductor model for MEG/EEG forward modelling from a FreeSurfer subject with MNE-Python, running the watershed algorithm if BEM surfaces are missing, with QC figures and a report.
+  Builds a BEM conductor model for MEG/EEG forward modelling from a FreeSurfer subject with MNE-Python, with surfaces from the watershed algorithm or from a SAMSEG skull segmentation, with QC figures and a report.
 </p>
 
 <p align="center">
@@ -14,16 +14,16 @@
 
 <!-- brainlife-app:begin (generated from the App manifest; edit the manifest, not this block) -->
 
-> **Builds a BEM conductor model for MEG/EEG forward modelling from a FreeSurfer subject with MNE-Python, running the watershed algorithm if BEM surfaces are missing, with QC figures and a report.**
+> **Builds a BEM conductor model for MEG/EEG forward modelling from a FreeSurfer subject with MNE-Python, with surfaces from the watershed algorithm or from a SAMSEG skull segmentation, with QC figures and a report.**
 
-If the BEM surfaces needed for the chosen number of layers are not in the subject's `bem/` folder (`inner_skull.surf`, `outer_skull.surf` and `outer_skin.surf` for 3 layers; `inner_skull.surf` alone for 1 layer), runs `mne watershed_bem`; then calls `mne.make_bem_model` with 1 or 3 layers and the chosen `ico` subdivision and `mne.make_bem_solution`, and saves the solution together with a QC thumbnail (`mne.viz.plot_bem`) and an interactive HTML report (`mne.Report.add_bem`). Progress messages and the thumbnail are also written to `product.json`. Use 3 layers for EEG or combined MEG+EEG and 1 layer for MEG only. Needs a FreeSurfer license.
+If the BEM surfaces needed for the chosen number of layers are not in the subject's `bem/` folder (`inner_skull.surf`, `outer_skull.surf` and `outer_skin.surf` for 3 layers; `inner_skull.surf` alone for 1 layer), runs `mne watershed_bem`; with `method` `samseg` it instead segments the head with FreeSurfer's SAMSEG and builds the three surfaces from the inner-skull, skull and scalp labels. It then calls `mne.make_bem_model` with 1 or 3 layers and the chosen `ico` subdivision and `mne.make_bem_solution`, and saves the solution together with a QC thumbnail (`mne.viz.plot_bem`) and an interactive HTML report (`mne.Report.add_bem`). Progress messages and the thumbnail are also written to `product.json`. Use 3 layers for EEG or combined MEG+EEG and 1 layer for MEG only. Needs a FreeSurfer license.
 
 | | |
 |---|---|
 | **Inputs** | `neuro/freesurfer` |
 | **Outputs** | `neuro/meg/fif` (tag `bem`) · `generic/image/png` · `report/html` |
 | **Container** | `brainlifemeeg/mne-freesurfer:1.12.1-7.4.1` |
-| **Resources** | 1 CPU · 16 GB memory · 2 h walltime |
+| **Resources** | 4 CPUs · 16 GB memory · 2 h walltime |
 | **Requires** | `FS_LICENSE` (or `FREESURFER_LICENSE`) |
 | **Run it** | [doi.org/10.25663/brainlife.app.899](https://doi.org/10.25663/brainlife.app.899) |
 
@@ -40,15 +40,16 @@ If the BEM surfaces needed for the chosen number of layers are not in the subjec
 |---|---|---|
 | `out_dir` | `neuro/meg/fif` (tag `bem`) | BEM conductor model solution (`meg.fif`) for forward modelling. |
 | `out_figs` | `generic/image/png` | QC thumbnail of the BEM surfaces on the coronal, axial and sagittal middle slices (`bem_thumb.png`). |
-| `out_report` | `report/html` | Interactive HTML report with BEM contours over MRI slices (`report.html`). |
+| `out_report` | `report/html` | HTML report with BEM contours over MRI slices: an interactive slider and static coronal, axial and sagittal slice series (`report.html`). |
 
 <details>
-<summary><b>Parameters</b> (6)</summary>
+<summary><b>Parameters</b> (7)</summary>
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
 | `n_layers` | number (`1` or `3`) | `3` | `3` → conductivities (0.3, 0.006, 0.3) S/m, brain/skull/skin (for EEG or MEG+EEG); `1` → (0.3,) S/m, inner skull only (for MEG only). Blank → `3`. |
 | `ico` | number | `None` | Icosahedron subdivision of the BEM surfaces (integer, e.g. `4` or `5`). Blank or absent → `None`: no subsampling is applied. |
+| `method` | string (`watershed` or `samseg`) | `watershed` | How the BEM surfaces are made. `watershed`: use the surfaces in `bem/`, running `mne watershed_bem` if they are missing (its outer skull is derived from the skin, so it can lie only a few mm under it). `samseg`: always rebuild all three surfaces from a FreeSurfer SAMSEG segmentation of `mri/orig.mgz`, which labels the skull explicitly (adds about 10 min). |
 | `fix_intersections` | boolean | `false` | 3 layers only. If true, vertices of the outer skull that lie outside the skin, or of the inner skull outside the outer skull (or less than 1 mm inside it), are pulled toward their surface's centre until the surfaces are nested; each change is reported as a warning. If false, crossing surfaces stop the App. |
 | `fix_max_shift_mm` | number | `3` | With `fix_intersections`: the largest distance (mm, in (0, 10]) any vertex may be moved; surfaces that need more stop the App with an error. |
 | `subjects_dir` | string | `None` | FreeSurfer `SUBJECTS_DIR`. Blank or absent → the parent directory of the `freesurfer` path. |
@@ -98,6 +99,7 @@ You need [Singularity/Apptainer](https://apptainer.org/) (the App runs in `brain
 |---|---|---|---|
 | `n_layers` | number (`1` or `3`) | `3` | Number of BEM layers passed to `mne.make_bem_model()`: `3` uses conductivities `(0.3, 0.006, 0.3)` S/m (brain/skull/skin; EEG or combined MEG+EEG), `1` uses `(0.3,)` S/m (inner skull only; MEG only). Any other value stops the App with an error in `product.json`. Blank → `3`. |
 | `ico` | number | `None` | Icosahedron subdivision order of the BEM surfaces (integer, e.g. `4` or `5`). Blank, absent, `"None"` or `"none"` → `None`: no subsampling is applied. A non-integer value stops the App with an error in `product.json`. |
+| `method` | string | `watershed` | `watershed`: the surfaces already in `bem/` are used; if missing, `mne watershed_bem` makes them. The watershed outer skull is derived from the skin surface, so it often lies only a few mm under the skin regardless of the real skull. `samseg`: `run_samseg` segments `mri/orig.mgz` (into `bem/samseg/`), and three masks are built from its labels: inner skull = all head labels except skull (165), extra-cerebral soft tissue (258) and eye fluid (259); outer skull = inner skull + skull; skin = outer skull + 258 + 259 (each closed, reduced to its largest component and hole-filled). Each surface is an ico-5 sphere (10242 vertices) whose vertices are moved, along rays from the centre of the inner-skull mask, to the outermost voxel of the mask, then smoothed over neighbours; each surface is kept at least 2 mm outside the one it encloses. The surfaces replace any `bem/*.surf`. The median and 5-95% range of skull and scalp thickness are reported, and the number of vertices held at the 2 mm minimum (a warning when more than a quarter). A failed SAMSEG run stops the App. Any other value stops the App. |
 | `fix_intersections` | boolean | `false` | 3 layers only. Watershed surfaces often cross where the skull is thin (or near a face removed by defacing), which `mne.make_bem_model` refuses. If true, before the model is built, outer-skull vertices outside the outer skin, then inner-skull vertices outside the outer skull, or within 1 mm of it, are moved toward their own surface's centroid in 0.25 mm steps, using the same interior test as `make_bem_model`, until the surfaces are nested. Moved surfaces are written to `bem/<name>.surf` (the watershed output in `bem/watershed/` is kept); the number of moved vertices and the largest shift are reported as warnings. If false (or blank), crossing surfaces stop the App with an error. A value other than true/false stops the App. |
 | `fix_max_shift_mm` | number | `3` | Largest distance (mm) any vertex may be moved by `fix_intersections`; must be in (0, 10]. If the surfaces cannot be nested within it, the App stops with an error (they are too far off to patch). Blank → `3`. |
 | `subjects_dir` | string | `None` | Optional override for the FreeSurfer `SUBJECTS_DIR`. Blank or absent → the parent directory of the `freesurfer` path. |
@@ -119,9 +121,13 @@ python3 main.py
   binds it into the container as `/opt/freesurfer/license.txt`. The repository's own `license.txt` is
   not touched.
 - Container image: `docker://brainlifemeeg/mne-freesurfer:1.12.1-7.4.1`.
-- The watershed BEM step is skipped automatically when the required surfaces already exist in
-  the subject's FreeSurfer directory; otherwise `mne watershed_bem` writes them into
-  `<subjects_dir>/<subject>/bem/`.
+- With `method` `watershed`, the watershed BEM step is skipped automatically when the required
+  surfaces already exist in the subject's FreeSurfer directory; otherwise `mne watershed_bem`
+  writes them into `<subjects_dir>/<subject>/bem/`.
+- With `method` `samseg`, `run_samseg` uses the CPUs given to the job (`SLURM_CPUS_PER_TASK`,
+  else all available). The surfaces are built by casting rays from one centre, so a head shape
+  that a ray crosses twice (not star-shaped) is simplified to its outermost boundary. On a
+  defaced MRI the scalp and skull in front of the face follow the cut.
 - The written `meg.fif` is read back with `mne.read_bem_solution` before the App reports success.
 
 ## Troubleshooting

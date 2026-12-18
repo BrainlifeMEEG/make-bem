@@ -130,6 +130,12 @@ except (TypeError, ValueError):
     exit_with_error(product_items,
                     f"FATAL: fix_max_shift_mm must be a number in (0, 10] mm (got {_shift_raw!r}).")
 
+_method_raw = config.get('method')
+method = 'watershed' if _method_raw in (None, '') else str(_method_raw).strip().lower()
+if method not in ('watershed', 'samseg'):
+    exit_with_error(product_items,
+                    f"FATAL: method must be 'watershed' or 'samseg' (got {_method_raw!r}).")
+
 if n_layers == 3:
     conductivity = (0.3, 0.006, 0.3)
 elif n_layers == 1:
@@ -146,7 +152,8 @@ else:
 
 add_info_to_product(
     product_items,
-    f"BEM parameters: {n_layers}-layer | ico={ico} | conductivity={conductivity} S/m",
+    f"BEM parameters: {method} surfaces | {n_layers}-layer | ico={ico} | "
+    f"conductivity={conductivity} S/m",
     "info"
 )
 
@@ -168,7 +175,9 @@ if n_layers == 3:
 else:
     surfaces_exist = os.path.isfile(inner_surf)
 
-if surfaces_exist:
+if method == 'samseg':
+    pass  # surfaces are always rebuilt from the SAMSEG segmentation below
+elif surfaces_exist:
     add_info_to_product(product_items, "BEM surfaces found — skipping watershed step.", "info")
 else:
     add_info_to_product(product_items, "Running FreeSurfer watershed BEM...", "info")
@@ -188,6 +197,131 @@ else:
         )
         create_product_json(product_items)
         sys.exit(1)
+
+# == SAMSEG BEM SURFACES (method = samseg) ==
+# The watershed algorithm finds the skin and derives the outer skull from it, so
+# its outer skull is often the skin shifted a few mm inward. SAMSEG (FreeSurfer)
+# segments the skull and the extra-cerebral soft tissue explicitly, so the three
+# surfaces follow tissue boundaries:
+#   inner skull = everything inside the skull (brain, CSF, ...)
+#   outer skull = inner skull + skull
+#   outer skin  = outer skull + extra-cerebral soft tissue and eye fluid
+# Each mask is closed, reduced to its largest component and hole-filled. The
+# surfaces are an ico-5 sphere whose vertices are moved, along rays from the
+# centre of the inner-skull mask, to the outermost voxel of each mask; radii are
+# smoothed over neighbouring vertices, and each surface is kept at least
+# SAMSEG_MIN_GAP_MM outside the one it encloses, as make_bem_model requires.
+SAMSEG_SKULL = 165
+SAMSEG_EXTRA = (258, 259)  # Head-ExtraCerebral, Eye-Fluid
+SAMSEG_MIN_GAP_MM = 2.0
+SAMSEG_STEP_MM, SAMSEG_RMAX_MM = 0.25, 160.0
+
+
+def _samseg_surfaces(seg_file):
+    """Return {name: (rr, tris)} in FreeSurfer surface (tkr) mm, and QC numbers."""
+    import nibabel as nib
+    from scipy import ndimage as ndi
+    from mne.surface import _get_ico_surface
+    img = nib.load(seg_file)
+    seg = np.asarray(img.dataobj)
+    vox2tkr = img.header.get_vox2ras_tkr()
+
+    def ball(r):
+        return np.sum((np.indices((2 * r + 1,) * 3) - r) ** 2, 0) <= r * r
+
+    def clean(m, close=2):
+        m = ndi.binary_closing(m, ball(close))
+        lab, n = ndi.label(m)
+        if n == 0:
+            return m
+        m = lab == (np.argmax(np.bincount(lab.ravel())[1:]) + 1)
+        return ndi.binary_fill_holes(m)
+
+    inner = clean((seg > 0) & (seg != SAMSEG_SKULL) & ~np.isin(seg, SAMSEG_EXTRA), close=3)
+    outer = clean(inner | (seg == SAMSEG_SKULL))
+    skin = clean(outer | np.isin(seg, SAMSEG_EXTRA))
+    for name, m in (('inner skull', inner), ('outer skull', outer), ('skin', skin)):
+        if not m.any():
+            raise RuntimeError(f"the SAMSEG segmentation has no {name} voxels")
+    ico_surf = _get_ico_surface(5)
+    dirs = ico_surf['rr'] / np.linalg.norm(ico_surf['rr'], axis=1, keepdims=True)
+    tris = ico_surf['tris']
+    center = mne.transforms.apply_trans(vox2tkr, np.array(ndi.center_of_mass(inner)))
+    radii = np.arange(0, SAMSEG_RMAX_MM, SAMSEG_STEP_MM)
+    pts = center + dirs[:, None, :] * radii[None, :, None]
+    vox = mne.transforms.apply_trans(np.linalg.inv(vox2tkr), pts.reshape(-1, 3)).T
+
+    def outermost(m):
+        inside = ndi.map_coordinates(m.astype(np.uint8), vox, order=0,
+                                     mode='constant').reshape(len(dirs), len(radii)) > 0
+        if not inside.any(1).all():
+            raise RuntimeError("a ray from the head centre found no tissue")
+        return radii[len(radii) - 1 - np.argmax(inside[:, ::-1], axis=1)]
+
+    neighbours = [set() for _ in dirs]
+    for a, b, c in tris:
+        neighbours[a].update((b, c)); neighbours[b].update((a, c)); neighbours[c].update((a, b))
+    neighbours = [np.array(sorted(n)) for n in neighbours]
+
+    def smooth(r, n=2):
+        for _ in range(n):
+            r = np.array([0.5 * r[i] + 0.5 * r[nb].mean() for i, nb in enumerate(neighbours)])
+        return r
+
+    r_in, r_out, r_skin = (smooth(outermost(m)) for m in (inner, outer, skin))
+    held = {'outer_skull': int((r_out < r_in + SAMSEG_MIN_GAP_MM).sum())}
+    r_out = np.maximum(r_out, r_in + SAMSEG_MIN_GAP_MM)
+    held['outer_skin'] = int((r_skin < r_out + SAMSEG_MIN_GAP_MM).sum())
+    r_skin = np.maximum(r_skin, r_out + SAMSEG_MIN_GAP_MM)
+    qc = dict(held=held, n=len(dirs),
+              skull_mm=np.percentile(r_out - r_in, [5, 50, 95]),
+              scalp_mm=np.percentile(r_skin - r_out, [5, 50, 95]))
+    surfs = {name: (center + dirs * r[:, None], tris)
+             for name, r in (('inner_skull', r_in), ('outer_skull', r_out), ('outer_skin', r_skin))}
+    return surfs, qc
+
+
+if method == 'samseg':
+    import subprocess
+    orig = os.path.join(subjects_dir, subject, 'mri', 'orig.mgz')
+    if not os.path.isfile(orig):
+        exit_with_error(product_items, f"FATAL: method 'samseg' needs the FreeSurfer subject's "
+                        f"mri/orig.mgz, which is missing ({orig}).")
+    samseg_dir = os.path.join(bem_dir, 'samseg')
+    os.makedirs(samseg_dir, exist_ok=True)
+    threads = (os.environ.get('SLURM_CPUS_PER_TASK') or os.environ.get('PBS_NUM_PPN')
+               or str(len(os.sched_getaffinity(0))))
+    add_info_to_product(product_items, f"Running SAMSEG on mri/orig.mgz ({threads} threads)...", "info")
+    try:
+        subprocess.run(['run_samseg', '-i', orig, '-o', samseg_dir, '--threads', threads],
+                       check=True)
+    except Exception as e:
+        exit_with_error(product_items, f"FATAL: SAMSEG failed: {e}. Use method 'watershed' "
+                        "or a template head model for this subject.")
+    try:
+        surfs, qc = _samseg_surfaces(os.path.join(samseg_dir, 'seg.mgz'))
+    except Exception as e:
+        exit_with_error(product_items, f"FATAL: could not build BEM surfaces from the SAMSEG "
+                        f"segmentation: {e}. Use method 'watershed' or a template head model.")
+    for name, (rr, tris) in surfs.items():
+        f = os.path.join(bem_dir, f'{name}.surf')
+        if os.path.lexists(f):  # replace watershed copies or links, never write through a link
+            os.remove(f)
+        mne.write_surface(f, rr, tris, overwrite=True)
+    add_info_to_product(
+        product_items,
+        "SAMSEG BEM surfaces written (ico-5, {n} vertices each). Skull thickness "
+        "{s[1]:.1f} mm (5-95%: {s[0]:.1f}-{s[2]:.1f}), scalp thickness {c[1]:.1f} mm "
+        "({c[0]:.1f}-{c[2]:.1f}).".format(n=qc['n'], s=qc['skull_mm'], c=qc['scalp_mm']),
+        "info")
+    for name, k in qc['held'].items():
+        if k:
+            add_info_to_product(
+                product_items,
+                f"SAMSEG: {k} of {qc['n']} {name.replace('_', ' ')} vertices were held "
+                f"{SAMSEG_MIN_GAP_MM:g} mm outside the surface below (the segmented layer is "
+                "thinner there).",
+                "warning" if k > 0.25 * qc['n'] else "info")
 
 # == NESTING FIX (optional) ==
 # make_bem_model requires inner skull inside outer skull inside outer skin. The
