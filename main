@@ -1,8 +1,6 @@
 #!/bin/bash
-#PBS -l nodes=1:ppn=4,vmem=16gb,walltime=02:00:00
-#PBS -N bl.bem
-
-#SBATCH --ntasks-per-node=1
+#SBATCH --job-name=bl.bem
+#SBATCH --ntasks=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
 #SBATCH --time=02:00:00
